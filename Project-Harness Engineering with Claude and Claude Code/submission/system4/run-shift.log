@@ -1,0 +1,18 @@
+$ python -m shift_monitor run-shift --shift C --warm-db data/warm.sqlite --since 2026-04-01T00:00:00Z --recorded-response fixtures/recorded_responses/shift_C_2026-04-30.json
+2026-12-20 03:28:38,815 shift_monitor.pipeline INFO run_shift start: shift=C since=2026-04-01T00:00:00Z
+2026-12-20 03:28:38,816 shift_monitor.pipeline INFO run_shift done: shift=C new=17
+shift C: 17 new defects
+Shift C 2026-04-30: 3 high + 2 medium defects on capacitor-bank-C-7, all from lot 2026-0430-B (DAR 0.39, ESR ~19 mOhm); 1 low VP-4 vent squeal (repeat). Lot quarantine recommended.
+exit code: 0
+
+$ ls -l data/
+total 72
+-rw-------@ 1 jaylin  staff    965 Dec 20 03:28 hot_state.json
+-rw-r--r--@ 1 jaylin  staff    323 Dec 20 03:28 shift_scratchpad.jsonl
+-rw-r--r--@ 1 jaylin  staff  28672 Dec 20 03:28 warm.sqlite
+$ wc -c data/hot_state.json
+     965 data/hot_state.json
+$ warm-tier total
+40 defects in warm tier
+$ tail -1 data/shift_scratchpad.jsonl
+{"hypothesis_id":"shift-C","evidence":"17 new defects analyzed since 2026-04-01T00:00:00Z","conclusion":"Shift C 2026-04-30: 3 high + 2 medium defects on capacitor-bank-C-7, all from lot 2026-0430-B (DAR 0.39, ESR ~19 mOhm); 1 low VP-4 vent squeal (repeat). Lot quarantine recommended.","ts":"2026-12-19T16:28:38.816276Z"}
