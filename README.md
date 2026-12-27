@@ -8,7 +8,7 @@ A harness is the engineering around an AI model: how its loop runs, what it reme
 
 > The code and exercises come from the Udacity course *Claude AI Engineer: Harness Engineering* (`cd15315`). The `solution/` folders are the course's reference solutions, not my own work. My part is running them, verifying them, and writing up the key ideas.
 
-**Jump to:** [Four systems](#four-systems-at-a-glance) · [Shared principles](#five-principles-behind-all-four) · [Run it](#run-it-yourself) · [Test results](#test-results) · [License](#license)
+**Jump to:** [Four systems](#four-systems-at-a-glance) · [Shared principles](#five-principles-behind-all-four) · [Save tokens](#eight-ways-to-save-tokens) · [Run it](#run-it-yourself) · [Test results](#test-results) · [License](#license)
 
 ## Four systems at a glance
 
@@ -145,6 +145,129 @@ The settings differ, but the same ideas keep coming back. If you remember one se
 | **Fail loudly** | Unknown `stop_reason` raises | Missing field raises | Validator checks the config | Oversized state is rejected |
 | **Leave a trail** | Trace for every turn | `budget.json` and evaluation logs | Fixed-format check report | Manifest and scratchpad |
 | **Isolate the noise** | One session per claim | Resolved issues become summaries | `context: fork` | One fork per hypothesis |
+
+## Eight ways to save tokens
+
+Every token sent or generated costs money and time. These methods save at different points of a request, so they can be combined.
+
+The last column shows what this repo's code really does. ✅ used, 🟡 partly used, ➖ not used here, included as a concept.
+
+| Method | How it saves | Watch out for | In this repo |
+|---|---|---|---|
+| [Deterministic logic](#deterministic-logic) | Skips the model when code can do the job | Don't hard-code real judgment calls | ✅ Systems 2, 4 |
+| [Semantic caching](#semantic-caching) | Reuses the answer to a similar earlier question | Similar is not identical, so answers can be wrong or stale | ➖ |
+| [Prompt caching](#prompt-caching) | Rereads an unchanged prefix at a lower price | One change near the top invalidates everything after it | ➖ |
+| [RAG](#rag) | Sends only the relevant passages, not every document | A bad search means a bad answer | ➖ |
+| [Context compression](#context-compression) | Shortens history but keeps the facts | A summary can drop details | ✅ System 2 |
+| [Sliding window](#sliding-window) | Keeps only the most recent items | Early but important facts fall out | 🟡 System 4 |
+| [Model routing](#model-routing) | Sends simple tasks to a cheaper model | A cheap model that needs retries isn't cheap | 🟡 Model set per system |
+| [Output token control](#output-token-control) | Limits how long the answer gets | A hard cap can cut an answer off mid-sentence | ✅ System 2 |
+
+This is where they fit in a single request:
+
+```mermaid
+flowchart TD
+    Q[Request] --> D{Can plain code<br/>solve it?}
+    D -->|yes| A[Answer]
+    D -->|no| S{Similar question<br/>answered before?}
+    S -->|yes| A
+    S -->|no| P[Build a small prompt:<br/>cached prefix, relevant documents,<br/>compressed history]
+    P --> M[Pick the right model]
+    M --> O[Generate a short answer]
+    O --> A
+```
+
+### Deterministic logic
+
+If a rule always gives the right result, write it in code. Filtering, sorting, arithmetic, field selection, and format checks need no tokens at all.
+
+**In this repo:** [`pruner.py`](Engineer%20a%20Long-Conversation%20Context%20Strategy%20for%20a%20Retail%20Support%20Copilot/04-assemble-and-locate/solution/retail_context/pruner.py) cuts an order from 57 fields to 5, and [`warm.py`](Build%20a%20Multi-Shift%20Quality%20Monitoring%20System%20with%20Claude%20Orchestration/04-fork-scratchpad/solution/shift_monitor/warm.py) uses SQL to select only the new defects.
+
+### Semantic caching
+
+Store each question with its answer. When a new question means nearly the same thing, return the stored answer without calling the model. "How do I get a refund?" and "Can I have my money back?" could share one answer.
+
+It suits public FAQs. Avoid it for account-specific answers, and set a similarity threshold and an expiry time.
+
+### Prompt caching
+
+Put the content that never changes first, and the content that changes every time last. Claude reads the prompt in this order:
+
+| Order | Content | Changes? |
+|:-:|---|---|
+| 1 | Tool definitions | Rarely |
+| 2 | System prompt: agent instructions, policy, project format | Rarely |
+| 3 | Conversation and the new question | Every request |
+
+Mark the end of the stable part with `cache_control`. With the default 5-minute cache, writing costs 1.25 times the normal input price, and reading costs 0.1 times or less. Prompts below a model's minimum length are not cached. See the [prompt caching docs](https://platform.claude.com/docs/en/build-with-claude/prompt-caching).
+
+Unlike semantic caching, the model still runs and writes a new answer. Only the repeated input gets cheaper.
+
+### RAG
+
+Retrieval-augmented generation looks up the relevant text first, then asks the model.
+
+```mermaid
+flowchart LR
+    subgraph Prepare once
+        F[Documents] --> C[Split into passages] --> E[Embedding] --> V[(Vector database)]
+    end
+    subgraph Every question
+        Q[Question] --> QE[Embedding] --> R[Search for<br/>related passages]
+        R --> T[Send question and<br/>related passages] --> L[Claude API]
+    end
+    V --> R
+```
+
+An embedding turns text into numbers that represent its meaning, so the search can match ideas and not just identical words. Anthropic doesn't offer its own embedding model, so you need [another provider](https://platform.claude.com/docs/en/build-with-claude/embeddings).
+
+**In this repo:** system 4 follows the same idea of fetching only what is needed, but with a SQL time filter, not embeddings.
+
+### Context compression
+
+Treat each part of a long conversation according to how much it still matters:
+
+| Part | Treatment | Code |
+|---|---|---|
+| Case facts | Key IDs, amounts, and statuses in a fixed block | [`case_facts.py`](Engineer%20a%20Long-Conversation%20Context%20Strategy%20for%20a%20Retail%20Support%20Copilot/04-assemble-and-locate/solution/retail_context/case_facts.py) |
+| Resolved summaries | Finished issues become short summaries | [`compressor.py`](Engineer%20a%20Long-Conversation%20Context%20Strategy%20for%20a%20Retail%20Support%20Copilot/04-assemble-and-locate/solution/retail_context/compressor.py) |
+| Active conversation | Kept word for word | [`compressor.py`](Engineer%20a%20Long-Conversation%20Context%20Strategy%20for%20a%20Retail%20Support%20Copilot/04-assemble-and-locate/solution/retail_context/compressor.py) |
+
+[System 2](#2-long-retail-support-chats) shows the full approach and the course's sample-run numbers.
+
+### Sliding window
+
+Keep the latest N items and drop the older ones. It is simple and needs no AI call, but it judges by age, not importance. Pair it with a case facts block so key details survive.
+
+**In this repo:** [`state.py`](Build%20a%20Multi-Shift%20Quality%20Monitoring%20System%20with%20Claude%20Orchestration/04-fork-scratchpad/solution/shift_monitor/state.py) keeps only the 20 most recent defect IDs. System 2 chooses what to compress by whether an issue is resolved, not by its age.
+
+### Model routing
+
+Match the model to the difficulty of the task:
+
+| Task | Model tier |
+|---|---|
+| Classification, extraction, short summaries | Haiku |
+| Everyday coding and analysis | Sonnet |
+| Hard, multi-step reasoning | Opus |
+
+Test on your own tasks, and compare the cost per finished task, not per request.
+
+**In this repo:** systems [1](Build%20a%20Claims%20Intake%20Agent%20with%20a%20stop_reason-Driven%20Loop/exercises/03-dynamic-decomposition/solution/claims_intake/client.py) and [2](Engineer%20a%20Long-Conversation%20Context%20Strategy%20for%20a%20Retail%20Support%20Copilot/04-assemble-and-locate/solution/retail_context/client.py) default to Haiku, and [4](Build%20a%20Multi-Shift%20Quality%20Monitoring%20System%20with%20Claude%20Orchestration/04-fork-scratchpad/solution/shift_monitor/client.py) defaults to Sonnet. No system switches models from one request to the next.
+
+### Output token control
+
+Output tokens cost more than input tokens, so tell the model what a good answer looks like:
+
+- **Length:** "Answer in at most 3 bullets."
+- **Format:** "Return only the JSON."
+- **Leave out:** "No introduction, no closing summary."
+
+Treat `max_tokens` as a safety limit. The model doesn't plan around it, so the answer is simply cut off there.
+
+**In this repo:** the [compression prompt](Engineer%20a%20Long-Conversation%20Context%20Strategy%20for%20a%20Retail%20Support%20Copilot/04-assemble-and-locate/solution/retail_context/prompts/compression_prompt.md) asks for 3 to 6 bullets, 500 tokens at most, and nothing outside the template.
+
+> **Combine with care:** prompt caching needs the start of the prompt to stay the same, while compression and sliding windows rewrite the history. Keep stable content ahead of the history, and compress occasionally, not on every turn.
 
 ## Run it yourself
 
